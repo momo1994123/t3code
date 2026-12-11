@@ -154,7 +154,29 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
-          IPA_NAME="T3Code-${SHORT_VER}-iOS16.4-unsigned.ipa"
+          COPIED_APP="$RUNNER_TEMP/ipa/Payload/$(basename "$APP_PATH")"
+          cat <<'EOF' > "$RUNNER_TEMP/trollstore-entitlements.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>aps-environment</key>
+            <string>production</string>
+            <key>application-identifier</key>
+            <string>ARK85ZXQ4Z.com.t3tools.t3code</string>
+            <key>com.apple.developer.team-identifier</key>
+            <string>ARK85ZXQ4Z</string>
+            <key>keychain-access-groups</key>
+            <array>
+              <string>ARK85ZXQ4Z.com.t3tools.t3code</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/trollstore-entitlements.plist" --timestamp=none "$COPIED_APP/$EXEC_NAME"
+          echo "=== Embedded TrollStore Entitlements ==="
+          codesign -d --entitlements :- "$COPIED_APP/$EXEC_NAME"
+          IPA_NAME="T3Code-${SHORT_VER}-iOS16.4-TrollStore-push.ipa"
           (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/$IPA_NAME" Payload)
           ls -lh "$RUNNER_TEMP/$IPA_NAME"
           echo "IPA_PATH=$RUNNER_TEMP/$IPA_NAME" >> "$GITHUB_ENV"
