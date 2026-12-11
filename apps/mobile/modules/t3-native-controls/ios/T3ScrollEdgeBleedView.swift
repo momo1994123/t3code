@@ -23,7 +23,7 @@ final class T3ScrollEdgeBleedView: ExpoView {
   /// The bar's side is read from the root view controller, whose traits can settle after this
   /// view's own during a fold; with no size change after that, nothing else would recheck.
   private weak var observedWindow: UIWindow?
-  private var windowTraitRegistration: (any UITraitChangeRegistration)?
+  private var windowTraitRegistration: Any?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -53,8 +53,10 @@ final class T3ScrollEdgeBleedView: ExpoView {
 
   private func observeWindowTraits() {
     guard observedWindow !== window else { return }
-    if let observedWindow, let windowTraitRegistration {
-      observedWindow.unregisterForTraitChanges(windowTraitRegistration)
+    if #available(iOS 17.0, *),
+       let observedWindow,
+       let registration = windowTraitRegistration as? any UITraitChangeRegistration {
+      observedWindow.unregisterForTraitChanges(registration)
     }
     observedWindow = window
     windowTraitRegistration = nil

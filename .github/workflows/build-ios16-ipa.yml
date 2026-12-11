@@ -1,0 +1,177 @@
+name: Build iOS 16.4 Unsigned IPA
+
+on:
+  push:
+    branches: [ios16-ipa]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios16-ipa:
+    name: Build T3 Code iOS 16.4 Unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CI: "1"
+      APP_VARIANT: production
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      T3CODE_IOS_PERSONAL_TEAM: "1"
+      T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: com.t3tools.t3code
+      EXPO_NO_GIT_STATUS: "1"
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Inspect macOS & Xcode environment
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+
+      - name: Expose Node in login shells for Xcode pod script phases
+        run: |
+          NODE_BIN="$(command -v node)"
+          NODE_DIR="$(dirname "$NODE_BIN")"
+          echo "NODE_BINARY=$NODE_BIN" >> "$GITHUB_ENV"
+          echo "export PATH=\"$NODE_DIR:\$PATH\"" >> "$HOME/.bash_profile"
+          echo "export PATH=\"$NODE_DIR:\$PATH\"" >> "$HOME/.zprofile"
+          echo "Node: $NODE_BIN ($(node -v))"
+
+      - name: Enable corepack & pnpm
+        run: |
+          npm install --global corepack@latest
+          corepack enable
+          pnpm --version
+
+      - name: Enable T3 Connect public production config
+        run: |
+          cp .env.example .env
+          grep -E "^(T3CODE_CLERK_|T3CODE_RELAY_URL)" .env
+
+      - name: Install mobile workspace dependencies
+        run: |
+          pnpm install --no-frozen-lockfile --filter=@t3tools/mobile...
+
+      - name: Ensure CocoaPods is installed
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+          pod --version
+
+      - name: Run Expo prebuild for iOS
+        working-directory: apps/mobile
+        run: |
+          pnpm exec expo prebuild --clean --platform ios --no-install
+          echo "=== Podfile.properties.json ==="
+          cat ios/Podfile.properties.json || true
+          echo "=== Podfile platform line ==="
+          grep -n "platform :ios" ios/Podfile || true
+
+      - name: Configure .xcode.env.local
+        working-directory: apps/mobile/ios
+        run: |
+          NODE_BIN="$(command -v node)"
+          cat <<EOF > .xcode.env.local
+          export NODE_BINARY="$NODE_BIN"
+          export PATH="$(dirname "$NODE_BIN"):\$PATH"
+          EOF
+          cat .xcode.env.local
+
+      - name: Install CocoaPods
+        working-directory: apps/mobile/ios
+        run: |
+          pod install --ansi
+
+      - name: Build unsigned Release xcarchive
+        working-directory: apps/mobile/ios
+        run: |
+          WORKSPACE="$(ls -d *.xcworkspace | head -n 1)"
+          SCHEME="$(basename "$WORKSPACE" .xcworkspace)"
+          echo "Workspace: $WORKSPACE | Scheme: $SCHEME"
+          if ! xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/T3Code.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            IPHONEOS_DEPLOYMENT_TARGET=16.4 \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -nE "error:|fatal error:|Undefined symbols|ld:|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | tail -n 100 || true
+            echo "=== LAST 120 LINES ==="
+            tail -n 120 "$RUNNER_TEMP/xcodebuild.log"
+            exit 1
+          fi
+          tail -n 60 "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package & verify unsigned IPA
+        run: |
+          APP_PATH="$(find "$RUNNER_TEMP/T3Code.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app found inside xcarchive"
+            exit 1
+          fi
+          echo "App bundle: $APP_PATH"
+          ls -la "$APP_PATH"
+          if [ ! -f "$APP_PATH/main.jsbundle" ]; then
+            echo "::error::main.jsbundle missing from Release .app"
+            exit 1
+          fi
+          echo "=== Info.plist key fields ==="
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+          MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")"
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")"
+          echo "Executable: $EXEC_NAME | BundleID: $BUNDLE_ID | Version: $SHORT_VER | MinimumOSVersion: $MIN_OS"
+          echo "=== Main binary LC_BUILD_VERSION ==="
+          otool -l "$APP_PATH/$EXEC_NAME" | grep -A 3 LC_BUILD_VERSION || true
+          echo "=== Embedded Frameworks LC_BUILD_VERSION ==="
+          if [ -d "$APP_PATH/Frameworks" ]; then
+            for fw in "$APP_PATH/Frameworks"/*.framework; do
+              [ -d "$fw" ] || continue
+              name="$(basename "$fw" .framework)"
+              if [ -f "$fw/$name" ]; then
+                echo "--- $name ---"
+                otool -l "$fw/$name" | grep -A 3 LC_BUILD_VERSION || true
+              fi
+            done
+          fi
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+          IPA_NAME="T3Code-${SHORT_VER}-iOS16.4-unsigned.ipa"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/$IPA_NAME" Payload)
+          ls -lh "$RUNNER_TEMP/$IPA_NAME"
+          echo "IPA_PATH=$RUNNER_TEMP/$IPA_NAME" >> "$GITHUB_ENV"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Upload Unsigned IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.IPA_NAME }}
+          path: ${{ env.IPA_PATH }}
+          retention-days: 30
+          if-no-files-found: error

@@ -270,13 +270,15 @@ private final class T3EnvironmentProxy {
   func store(proxyPort: UInt16) -> WKWebsiteDataStore {
     if let dataStore { return dataStore }
     let store = WKWebsiteDataStore.nonPersistent()
-    var proxy = ProxyConfiguration(
-      socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxyPort)!)
-    )
-    // Only the stand-in host belongs to the environment; everything else loads directly.
-    proxy.matchDomains = [T3Loopback.standInHost]
-    proxy.allowFailover = false
-    store.proxyConfigurations = [proxy]
+    if #available(iOS 17.0, *) {
+      var proxy = ProxyConfiguration(
+        socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxyPort)!)
+      )
+      // Only the stand-in host belongs to the environment; everything else loads directly.
+      proxy.matchDomains = [T3Loopback.standInHost]
+      proxy.allowFailover = false
+      store.proxyConfigurations = [proxy]
+    }
     dataStore = store
     return store
   }
