@@ -274,10 +274,10 @@ export function releaseAgentAwarenessRelayTokenProvider(): void {
 function iosMajorVersion(): number {
   const version = Platform.Version;
   if (typeof version === "number") {
-    return Math.floor(version);
+    return Math.max(18, Math.floor(version));
   }
   const major = Number.parseInt(version.split(".")[0] ?? "", 10);
-  return Number.isFinite(major) ? major : 18;
+  return Number.isFinite(major) ? Math.max(18, major) : 18;
 }
 
 const nativePushTokenRegistration = Effect.fn("remoteRegistration.nativePushTokenRegistration")(
